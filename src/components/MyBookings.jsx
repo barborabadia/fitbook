@@ -77,7 +77,8 @@ export default function MyBookings({ prefillEmail }) {
 
   const now = new Date()
   const oneMonthAgo = new Date(now); oneMonthAgo.setMonth(oneMonthAgo.getMonth() - 1)
-  const upcoming = bookings?.filter(b => b.training_slots && new Date(`${b.training_slots.slot_date}T${b.training_slots.start_time}:00`) > now) || []
+  const upcoming = (bookings?.filter(b => b.training_slots && new Date(`${b.training_slots.slot_date}T${b.training_slots.start_time}:00`) > now) || [])
+    .sort((a, b) => new Date(`${a.training_slots.slot_date}T${a.training_slots.start_time}:00`) - new Date(`${b.training_slots.slot_date}T${b.training_slots.start_time}:00`))
   const past = bookings?.filter(b => b.training_slots && new Date(`${b.training_slots.slot_date}T${b.training_slots.start_time}:00`) <= now && new Date(`${b.training_slots.slot_date}T${b.training_slots.start_time}:00`) >= oneMonthAgo) || []
 
   return (
