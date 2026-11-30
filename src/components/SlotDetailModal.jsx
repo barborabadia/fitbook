@@ -114,6 +114,10 @@ export default function SlotDetailModal({ slot, onClose }) {
   const [movingBookingId, setMovingBookingId] = useState(null)
   const [availableSlots, setAvailableSlots] = useState([])
   const [clientCredits, setClientCredits] = useState({})
+  const [duoPartnerForId, setDuoPartnerForId] = useState(null)
+  const [duoPartnerSearch, setDuoPartnerSearch] = useState('')
+  const [duoPartnerError, setDuoPartnerError] = useState('')
+  const [duoPartnerLoading, setDuoPartnerLoading] = useState(false)
   const isMobile = window.innerWidth < 768
 
   useEffect(() => { loadBookings() }, [slot.id])
@@ -369,6 +373,62 @@ export default function SlotDetailModal({ slot, onClose }) {
     setAddLoading(false)
   }
 
+  async function openDuoPartnerPicker(bookingId) {
+    if (duoPartnerForId === bookingId) { setDuoPartnerForId(null); return }
+    setDuoPartnerForId(bookingId)
+    setDuoPartnerSearch('')
+    setDuoPartnerError('')
+    if (allClients.length === 0) {
+      const { data: bk } = await supabase.from('bookings').select('client_name, client_email, client_phone').eq('status', 'confirmed')
+      const { data: mc } = await supabase.from('manual_clients').select('*').order('name')
+      const map = {}
+      bk?.forEach(b => {
+        const email = b.client_email?.toLowerCase() || null
+        const key = email || `__name__${b.client_name}`
+        if (!map[key]) map[key] = { name: b.client_name, email, phone: b.client_phone }
+      })
+      mc?.forEach(c => {
+        const email = c.email?.toLowerCase() || null
+        const key = email || `__name__${c.name}`
+        if (!map[key]) map[key] = { name: c.name, email, phone: c.phone }
+      })
+      const nameMap = {}
+      Object.values(map).forEach(c => {
+        if (!nameMap[c.name] || (!nameMap[c.name].email && c.email)) nameMap[c.name] = c
+      })
+      setAllClients(Object.values(nameMap).sort((a, b) => a.name.localeCompare(b.name, 'cs')))
+    }
+  }
+
+  async function addDuoPartner(client) {
+    setDuoPartnerLoading(true); setDuoPartnerError('')
+    const originalBooking = bookings.find(b => b.id === duoPartnerForId)
+    if (!originalBooking) { setDuoPartnerLoading(false); return }
+    const clientEmail = client.email?.trim().toLowerCase() || null
+    if (clientEmail) {
+      const { data: existing } = await supabase.from('bookings').select('id').eq('slot_id', slot.id).eq('client_email', clientEmail).eq('status', 'confirmed')
+      if (existing?.length > 0) { setDuoPartnerError(`${client.name} má na tento termín již rezervaci.`); setDuoPartnerLoading(false); return }
+    } else {
+      const { data: existing } = await supabase.from('bookings').select('id').eq('slot_id', slot.id).eq('client_name', client.name).eq('status', 'confirmed')
+      if (existing?.length > 0) { setDuoPartnerError(`${client.name} má na tento termín již rezervaci.`); setDuoPartnerLoading(false); return }
+    }
+    const splitPrice = Math.round((originalBooking.price || 0) / 2)
+    const { error } = await supabase.from('bookings').insert({
+      slot_id: slot.id,
+      client_name: client.name,
+      client_email: clientEmail,
+      client_phone: client.phone || null,
+      booking_type: 'duo',
+      price: splitPrice,
+      status: 'confirmed',
+    })
+    if (error) { setDuoPartnerError('Chyba: ' + error.message); setDuoPartnerLoading(false); return }
+    await supabase.from('bookings').update({ price: splitPrice }).eq('id', duoPartnerForId)
+    setDuoPartnerForId(null)
+    loadBookings()
+    setDuoPartnerLoading(false)
+  }
+
   function resolveSlotPrice() {
     if (slot.name === 'Osobní trénink') return (slot.slot_date || '') >= '2026-09-01' ? 300 : 200
     if (slot.price != null) return slot.price
@@ -613,6 +673,11 @@ export default function SlotDetailModal({ slot, onClose }) {
               </div>
               {/* Řádek 2: akční tlačítka + dropdowny */}
               <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end', position: 'relative' }}>
+                {b.booking_type === 'duo' && (
+                  <button style={{ ...s.cancelBtn, color: '#9B72CF', borderColor: 'rgba(155,114,207,0.3)' }} onClick={() => openDuoPartnerPicker(b.id)}>
+                    {duoPartnerForId === b.id ? 'Zavřít' : '👯 Přidat partnera'}
+                  </button>
+                )}
                 <button style={s.cancelBtn} onClick={() => openMoveBooking(b.id)}>Přesunout</button>
                 <button style={s.cancelBtn} onClick={() => cancelBooking(b.id)}>Zrušit</button>
                 <button style={{ ...s.cancelBtn, color: '#C8516B', borderColor: 'rgba(200,81,107,0.3)' }} onClick={() => deleteBooking(b.id, b.client_name)}>Smazat</button>
@@ -646,6 +711,46 @@ export default function SlotDetailModal({ slot, onClose }) {
                   </div>
                 )}
               </div>
+              {duoPartnerForId === b.id && (
+                <div style={{ background: '#F8F3FF', border: '1px solid rgba(155,114,207,0.25)', borderRadius: 10, padding: '12px', marginTop: 4 }}>
+                  <div style={{ fontSize: 12, fontWeight: 700, color: '#9B72CF', marginBottom: 8 }}>Vybrat duo partnera</div>
+                  <input
+                    style={{ width: '100%', background: '#fff', border: '1px solid rgba(155,114,207,0.3)', borderRadius: 8, padding: '8px 12px', fontSize: 13, fontFamily: 'inherit', outline: 'none', boxSizing: 'border-box', marginBottom: 8 }}
+                    placeholder="🔍 Hledat klienta..."
+                    value={duoPartnerSearch}
+                    onChange={e => setDuoPartnerSearch(e.target.value)}
+                    autoFocus
+                  />
+                  <div style={{ maxHeight: 180, overflowY: 'auto', border: '1px solid rgba(155,114,207,0.2)', borderRadius: 8, background: '#fff' }}>
+                    {(() => {
+                      const q = duoPartnerSearch.toLowerCase()
+                      const filtered = allClients.filter(c =>
+                        (c.name || '').toLowerCase().includes(q) ||
+                        (c.email || '').toLowerCase().includes(q)
+                      )
+                      return filtered.length === 0
+                        ? <div style={{ padding: '12px', textAlign: 'center', color: '#BFA0AD', fontSize: 13 }}>Žádný klient nenalezen</div>
+                        : filtered.slice(0, 20).map(c => (
+                          <div
+                            key={c.email || c.name}
+                            onClick={() => addDuoPartner(c)}
+                            style={{ padding: '10px 12px', borderBottom: '1px solid #FAF0F3', cursor: 'pointer', fontSize: 13 }}
+                            onMouseEnter={e => e.currentTarget.style.background = 'rgba(155,114,207,0.06)'}
+                            onMouseLeave={e => e.currentTarget.style.background = 'transparent'}
+                          >
+                            <div style={{ fontWeight: 600, color: '#2C1A22' }}>{c.name}</div>
+                            <div style={{ fontSize: 11, color: '#9B7E8A' }}>{c.email}{c.phone ? ` · ${c.phone}` : ''}</div>
+                          </div>
+                        ))
+                    })()}
+                  </div>
+                  {duoPartnerError && <div style={{ fontSize: 12, color: '#C8516B', marginTop: 8, fontWeight: 600 }}>⚠️ {duoPartnerError}</div>}
+                  {duoPartnerLoading && <div style={{ fontSize: 12, color: '#9B7E8A', marginTop: 8 }}>Ukládám...</div>}
+                  <div style={{ fontSize: 12, color: '#9B7E8A', marginTop: 8 }}>
+                    Cena se rozdělí na {Math.round((b.price || 0) / 2)} Kč pro každou klientku.
+                  </div>
+                </div>
+              )}
             </div>
           )
         })}
